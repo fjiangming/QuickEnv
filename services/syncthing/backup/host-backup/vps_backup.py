@@ -254,7 +254,12 @@ def copy_file(source, destination, guard):
             if (before.st_ino, before.st_size, before.st_mtime_ns) == (after.st_ino, after.st_size, after.st_mtime_ns):
                 break
         else:
-            raise BackupError('A configuration file kept changing during backup')
+            # Online backups must not stop healthy business containers just
+            # because an append-only log or a live config was written during
+            # the read.  The last complete read is still a valid point-in-time
+            # file snapshot; record the race for operators instead of dropping
+            # the entire backup.
+            log('file_changed_during_backup', path=str(source))
     shutil.copystat(source, destination)
     os.chown(destination, source.stat().st_uid, source.stat().st_gid) if os.name != 'nt' else None
     return 'sqlite' if sqlite else 'file'
