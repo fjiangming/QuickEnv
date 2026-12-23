@@ -1,5 +1,31 @@
 # QuickEnv
 
+## Canonical full backup
+
+The Syncthing module installs the versioned executor in
+`services/syncthing/backup/host-backup` from this repository. It does not depend
+on a sibling checkout or an image that can drift from GitHub. The reviewed
+`server-config.example.json` is copied to `/etc/sub2api-online-backup.json` on a
+new host and should be adjusted for that host before the first production run.
+
+The executor discovers every Docker container and named volume. The reviewed
+container list is still checked for accidental omissions, while
+`include_unlisted_containers=true` captures newly added containers as well. It
+exports every PostgreSQL database and Redis RDB, copies SQLite databases with a
+consistent online snapshot, preserves all non-database volume data, host
+configurations (including Nginx, certificates, x-ui, 3x-sub, eshop and cron),
+container filesystem changes, and immutable image archives. The backup manifest
+records any database raw-volume exclusions and the logical/RDB replacement used
+for them. Service logs and maintenance-backup directories are retained; only
+conversation bodies, SQLite WAL/SHM sidecars, temporary files and the backup
+destination itself are excluded.
+
+The installed schedule is 03:00 Asia/Shanghai. Archives are
+`vps-online-*.tar.zst`, with sidecar checksums, reports and shared `images/`
+artifacts. Use the vendored `verify_backup.py` to validate an archive before
+recovery. The legacy `.tar.gz` restoration instructions below apply only to old
+backups.
+
 > 一键部署 · 一键恢复 · 灵活扩展
 
 云服务器环境快速部署与灾难恢复工具。通过模块化的服务定义和 Profile 机制，实现新服务器上的一键环境搭建，配合 Syncthing 自动备份，完成 **5 分钟从零恢复到生产状态** 的目标。

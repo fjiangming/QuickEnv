@@ -174,6 +174,11 @@ cmd_restore() {
         exit 1
     fi
 
+    if [[ "$backup_file" == *.tar.zst ]]; then
+        log_error "Online/schema-1 archives require their host-backup recovery procedure; legacy restore accepts .tar.gz only."
+        return 1
+    fi
+
     log_banner
     log_step "开始部署 + 恢复 (Profile: $profile)"
     log_divider

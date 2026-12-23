@@ -20,6 +20,24 @@ service_install() {
 
     local quickenv_root
     quickenv_root=$(get_quickenv_root)
+    # The reviewed executor is versioned in this repository.  An explicit
+    # ONLINE_BACKUP_SOURCE is still supported for staged rollouts, but a fresh
+    # deployment never reaches into a sibling checkout with different code.
+    local backup_source="${ONLINE_BACKUP_SOURCE:-${quickenv_root}/services/syncthing/backup/host-backup}"
+    local backup_config="${ONLINE_BACKUP_CONFIG:-/etc/sub2api-online-backup.json}"
+    if [ ! -f "${backup_source}/install.py" ]; then
+        log_error "QuickEnv host-backup integration is missing: ${backup_source}"
+        return 1
+    fi
+    if [ ! -f "$backup_config" ]; then
+        if [ -f "${backup_source}/server-config.example.json" ]; then
+            install -m 600 "${backup_source}/server-config.example.json" "$backup_config"
+            log_warn "Installed the reviewed default backup inventory at ${backup_config}; review paths and container policy before production use."
+        else
+            log_error "Backup policy is missing: ${backup_config}"
+            return 1
+        fi
+    fi
 
     # ======================== Syncthing ========================
 
@@ -77,25 +95,12 @@ EOF
     mkdir -p "$BACKUP_SCRIPTS"
     mkdir -p "$BACKUP_ROOT"
 
-    # 复制备份脚本
-    cp "${quickenv_root}/services/syncthing/backup/backup-all.sh" "${BACKUP_SCRIPTS}/backup-all.sh"
-    chmod +x "${BACKUP_SCRIPTS}/backup-all.sh"
-
-    # 注入 QUICKENV_ROOT 使脚本能找到 config.env
-    sed -i "2i\\QUICKENV_ROOT=\"${quickenv_root}\"" "${BACKUP_SCRIPTS}/backup-all.sh"
-
-    log_success "备份脚本已部署到 ${BACKUP_SCRIPTS}/backup-all.sh"
-
-    # 配置 cron
-    local cron_line="${BACKUP_CRON_SCHEDULE} ${BACKUP_SCRIPTS}/backup-all.sh >> ${BACKUP_ROOT}/cron.log 2>&1"
-
-    # 检查是否已有此 cron 任务
-    if crontab -l 2>/dev/null | grep -qF "backup-all.sh"; then
-        log_info "cron 定时任务已存在，跳过"
-    else
-        (crontab -l 2>/dev/null; echo "$cron_line") | crontab -
-        log_success "cron 定时任务已配置: ${BACKUP_CRON_SCHEDULE}"
+    local quickenv_revision=""
+    if command -v git >/dev/null 2>&1 && [ -d "${quickenv_root}/.git" ]; then
+        quickenv_revision=$(git -C "$quickenv_root" rev-parse HEAD 2>/dev/null || true)
     fi
+    QUICKENV_GIT_COMMIT="$quickenv_revision" python3 "${backup_source}/install.py" --config "$backup_config" || return 1
+    log_success "Single online backup executor installed; conversation bodies are excluded."
 
     log_success "Syncthing + 备份服务部署完成"
 }
@@ -155,7 +160,7 @@ service_verify() {
 
         # 检查输出
         local latest
-        latest=$(ls -t "${BACKUP_ROOT}"/*.tar.gz 2>/dev/null | head -1)
+        latest=$(ls -t "${BACKUP_ROOT}"/vps-online-*.tar.zst 2>/dev/null | head -1)
         if [ -n "$latest" ]; then
             local size
             size=$(du -sh "$latest" | cut -f1)
