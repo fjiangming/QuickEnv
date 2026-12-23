@@ -81,7 +81,11 @@ def restore_postgres(payload, metadata, container, database):
                  '-e', 'POSTGRES_DB=postgres', '-e', 'POSTGRES_PASSWORD=' + secrets.token_hex(24),
                  '-e', 'PGDATA=/var/lib/postgresql/verify-data', metadata['images'][container]['id']])
         for _ in range(60):
-            result = subprocess.run(['docker', 'exec', name, 'pg_isready', '-U', role],
+            # pg_isready defaults the database name to the role.  The isolated
+            # verifier creates the role before the application database exists,
+            # so explicitly probe the bootstrap `postgres` database instead of
+            # treating a healthy server as unavailable.
+            result = subprocess.run(['docker', 'exec', name, 'pg_isready', '-U', role, '-d', 'postgres'],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if result.returncode == 0:
                 break
