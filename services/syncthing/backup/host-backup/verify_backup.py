@@ -85,14 +85,15 @@ def restore_postgres(payload, metadata, container, database):
                  '--label', 'vps.backup-verification=true', '-e', 'POSTGRES_USER=' + role,
                  '-e', 'POSTGRES_DB=postgres', '-e', 'POSTGRES_PASSWORD=' + secrets.token_hex(24),
                  '-e', 'PGDATA=/var/lib/postgresql/verify-data', metadata['images'][container]['id']])
-        for _ in range(60):
-            # pg_isready defaults the database name to the role.  The isolated
-            # verifier creates the role before the application database exists,
-            # so explicitly probe the bootstrap `postgres` database instead of
-            # treating a healthy server as unavailable.
-            result = subprocess.run(['docker', 'exec', name, 'pg_isready', '-U', role, '-d', 'postgres'],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if result.returncode == 0:
+        for _ in range(90):
+            # The official image briefly reports ready during its initdb
+            # hand-off, then restarts once more.  A real query against the
+            # bootstrap database avoids racing that transient readiness.
+            result = subprocess.run(
+                ['docker', 'exec', name, 'psql', '-X', '-At', '-U', role,
+                 '-d', 'postgres', '-c', 'SELECT 1'],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            if result.returncode == 0 and result.stdout.strip() == b'1':
                 break
             time.sleep(1)
         else:
