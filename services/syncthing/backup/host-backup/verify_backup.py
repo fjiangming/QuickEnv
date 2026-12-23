@@ -74,7 +74,12 @@ def load_image_artifact(path, image_id):
 
 def restore_postgres(payload, metadata, container, database):
     name = 'vps-online-verify-' + database + '-' + secrets.token_hex(3)
-    role = 'backup_restore_check'
+    # The globals dump contains role definitions, so the isolated restore
+    # connection must be a superuser.  The official images create the
+    # configured POSTGRES_USER as a superuser during init; using a limited
+    # scratch role makes CREATE ROLE fail before the actual database dump is
+    # tested.
+    role = 'postgres'
     try:
         command(['docker', 'run', '-d', '--name', name, '--network', 'none', '--user', '0',
                  '--label', 'vps.backup-verification=true', '-e', 'POSTGRES_USER=' + role,
