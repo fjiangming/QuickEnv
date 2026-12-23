@@ -138,6 +138,27 @@ def select_containers(objects, config):
     return [by_name[name] for name in sorted(expected)]
 
 
+def discovered_database_policy(objects, config):
+    """Extend the reviewed DB map for newly added Postgres/Redis containers."""
+    postgres = dict(config.get('postgres', {}))
+    redis = list(config.get('redis', []))
+    used_databases = set(postgres.values())
+    for obj in objects:
+        name = name_of(obj)
+        env = dict(value.split('=', 1) for value in obj.get('Config', {}).get('Env', []) if '=' in value)
+        image = str(obj.get('Config', {}).get('Image', '')).lower()
+        if name not in postgres and (env.get('POSTGRES_DB') or 'postgres' in image):
+            database = env.get('POSTGRES_DB')
+            if database:
+                if database in used_databases:
+                    database = name + '-' + database
+                postgres[name] = database
+                used_databases.add(database)
+        if name not in redis and ('redis' in image or env.get('REDISCLI_AUTH') or env.get('REDIS_PASSWORD')):
+            redis.append(name)
+    return postgres, redis
+
+
 def excluded(path, config):
     path = Path(path)
     if any(part in DENIED_DIRS for part in path.parts):
@@ -502,11 +523,12 @@ def run(config):
     discovered = inspect_containers()
     objects = select_containers(discovered, config)
     by_name = {name_of(o): o for o in objects}
+    postgres_policy, redis_policy = discovered_database_policy(objects, config)
     for required in config.get('required_paths', []):
         if not Path(required).exists():
             raise BackupError('A required deployment path is missing')
     roots = list(config['paths'])
-    databases = set(config['postgres']) | set(config['redis'])
+    databases = set(postgres_policy) | set(redis_policy)
     volumes = inspect_volumes()
     database_sources = {
         mount['Source']
@@ -548,6 +570,7 @@ def run(config):
                     'runtime_files': config.get('runtime_files', []),
                     'include_unlisted_containers': config.get('include_unlisted_containers', True),
                     'host_roots': [str(p) for p in roots],
+                    'postgres_policy': postgres_policy, 'redis_policy': redis_policy,
                     'excluded_database_mounts': sorted(name_of(o) for o in objects if name_of(o) in databases),
                     'volumes': [{'name': v.get('Name'), 'mountpoint': v.get('Mountpoint'),
                                  'included_raw': v.get('Mountpoint') not in database_sources}
@@ -558,7 +581,7 @@ def run(config):
             image_id = obj['Image']
             metadata['images'][name_of(obj)] = {'id': image_id, 'configured_image': obj['Config']['Image'],
                                                'repo_digests': json.loads(command(['docker', 'image', 'inspect', image_id]))[0].get('RepoDigests', [])}
-        for container, database in config['postgres'].items():
+        for container, database in postgres_policy.items():
             record = {'started_at': now(), 'container': container}
             with (stage / 'database' / (database + '.dump')).open('wb') as stream:
                 command(['docker', 'exec', container, 'sh', '-c',
@@ -571,7 +594,7 @@ def run(config):
             metadata['postgres'][database] = record
             guard.check()
             log('postgres_exported', database=database)
-        for container in config['redis']:
+        for container in redis_policy:
             redis_snapshot(by_name[container], stage / 'runtime' / (container + '.rdb'))
             guard.check()
             log('redis_exported', container=container)
@@ -660,7 +683,8 @@ def main():
     if args.action == 'plan':
         objects = select_containers(inspect_containers(), config)
         roots = list(config['paths'])
-        databases = set(config['postgres']) | set(config['redis'])
+        postgres_policy, redis_policy = discovered_database_policy(objects, config)
+        databases = set(postgres_policy) | set(redis_policy)
         roots.extend(m['Source'] for obj in objects if name_of(obj) not in databases
                      for m in obj['Mounts'] if m['Type'] in ('bind', 'volume'))
         database_sources = {m['Source'] for obj in objects if name_of(obj) in databases

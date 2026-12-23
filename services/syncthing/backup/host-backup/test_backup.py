@@ -208,6 +208,19 @@ class BackupTests(unittest.TestCase):
                 'include_unlisted_containers': True,
             })
 
+    def test_new_database_containers_are_added_to_export_policy(self):
+        objects = [
+            {'Name': '/dujiao-db', 'Config': {'Image': 'postgres:18',
+                                               'Env': ['POSTGRES_DB=dujiao_db']}},
+            {'Name': '/cache-extra', 'Config': {'Image': 'redis:7', 'Env': []}},
+        ]
+        postgres, redis = backup.discovered_database_policy(objects, {
+            'postgres': {'sub2api-postgres': 'sub2api'},
+            'redis': ['sub2api-redis'],
+        })
+        self.assertEqual(postgres['dujiao-db'], 'dujiao_db')
+        self.assertIn('cache-extra', redis)
+
 
 if __name__ == '__main__':
     unittest.main()
