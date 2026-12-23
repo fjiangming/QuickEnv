@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify schema-2 archives and restore databases in isolated containers."""
+"""Verify schema-2/3 archives and restore databases in isolated containers."""
 import argparse
 import contextlib
 import json
@@ -155,8 +155,8 @@ def verify(archive, config, restore=False):
         unpack(archive, payload)
         log('archive_unpacked', archive=archive.name)
         metadata = json.loads((payload / 'manifest.private.json').read_text())
-        if metadata.get('schema') != 2 or metadata.get('conversation_records_included') is not False:
-            raise BackupError('Expected a schema-2 backup without conversation bodies')
+        if metadata.get('schema') not in (2, 3) or metadata.get('conversation_records_included') is not False:
+            raise BackupError('Expected a schema-2/3 backup without conversation bodies')
         actual_files = {str(p.relative_to(payload)) for p in payload.rglob('*') if p.is_file() and not p.is_symlink()}
         expected_files = set(metadata['sha256']) | {'manifest.private.json'}
         if actual_files != expected_files:
@@ -181,10 +181,11 @@ def verify(archive, config, restore=False):
                 sqlite_count += 1
                 log('sqlite_verified', database=path.name)
         settings = payload / 'conversation-settings' / 'operations-center'
-        with contextlib.closing(sqlite3.connect((settings / 'policies.sqlite').as_uri() + '?mode=ro', uri=True)) as db:
-            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if not tables <= set(POLICY_TABLES):
-                raise BackupError('Conversation body table found in settings backup')
+        if settings.exists():
+            with contextlib.closing(sqlite3.connect((settings / 'policies.sqlite').as_uri() + '?mode=ro', uri=True)) as db:
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if not tables <= set(POLICY_TABLES):
+                    raise BackupError('Conversation body table found in settings backup')
         for image_id, image in metadata['image_artifacts'].items():
             relative = Path(image['archive'])
             if relative.is_absolute() or '..' in relative.parts or relative.parts[0] != 'images':
@@ -198,14 +199,17 @@ def verify(archive, config, restore=False):
                   'sqlite_checked': sqlite_count, 'conversation_records_included': False,
                   'postgres': {}, 'redis': {}, 'restore_verified': False}
         if restore:
-            for container, database in config['postgres'].items():
+            postgres_policy = metadata.get('postgres_policy', config.get('postgres', {}))
+            redis_policy = metadata.get('redis_policy', config.get('redis', []))
+            for container, database in postgres_policy.items():
                 report['postgres'][database] = restore_postgres(payload, metadata, container, database)
                 log('postgres_restore_verified', database=database, **report['postgres'][database])
-            for container in config['redis']:
+            for container in redis_policy:
                 report['redis'][container] = restore_redis(payload, metadata, container)
                 log('redis_restore_verified', container=container, **report['redis'][container])
-            report['conversation_settings'] = verify_settings_with_application(payload, metadata, work)
-            log('conversation_settings_verified', **report['conversation_settings'])
+            if settings.exists():
+                report['conversation_settings'] = verify_settings_with_application(payload, metadata, work)
+                log('conversation_settings_verified', **report['conversation_settings'])
             report['restore_verified'] = True
             write_json(archive.with_name(archive.name + '.restore-verified.json'), report)
         log('verification_completed', **report)
