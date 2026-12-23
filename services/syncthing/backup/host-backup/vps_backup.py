@@ -549,8 +549,14 @@ def run(config):
     files, size = inventory(roots, config)
     verify_payload_paths([str(p).lstrip('/') for p in files])
     image_sizes = sum(json.loads(command(['docker', 'image', 'inspect', i]))[0]['Size'] for i in {o['Image'] for o in objects})
-    # Budget both the raw staging copy and an uncompressible archive, plus exports/images.
-    estimate = 2 * size + 2 * int(config.get('export_budget_gib', 4) * GIB) + image_sizes
+    # The payload is staged once and then streamed through zstd.  The previous
+    # estimate charged a second full copy of every source byte as if the final
+    # archive were uncompressible, which made backups impossible on otherwise
+    # healthy hosts with large SQLite databases.  Reserve a bounded archive
+    # allowance instead; SpaceGuard still checks free space continuously while
+    # staging and compressing, so an unexpectedly large archive fails safely.
+    archive_budget = int(config.get('archive_budget_gib', 8) * GIB)
+    estimate = size + 2 * int(config.get('export_budget_gib', 4) * GIB) + image_sizes + archive_budget
     guard.check(estimate)
     log('preflight_ok', source_bytes=size, required_extra_bytes=estimate, excluded_conversation_bodies=True)
     stamp = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime('%Y%m%d-%H%M%S-BJT')

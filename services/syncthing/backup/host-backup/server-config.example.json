@@ -4,6 +4,7 @@
   "lock_file": "/run/lock/vps-full-backup.lock",
   "reserve_gib": 10,
   "export_budget_gib": 4,
+  "archive_budget_gib": 8,
   "max_backup_gib": 40,
   "keep": 7,
   "maintenance_file": "/run/sub2api-backup-maintenance.json",
