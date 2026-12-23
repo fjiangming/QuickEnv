@@ -24,7 +24,9 @@ keys, certificates and the actual Sub2API executable remain recoverable.
 
 Review `server-config.example.json` against the actual host inventory first.
 The reviewed names are checked, and `include_unlisted_containers=true` also
-captures any newly added container instead of silently omitting it.
+captures any newly added container instead of silently omitting it. Re-running
+the installer merges newly added coverage paths into an existing policy without
+discarding host-specific roots or container names.
 
 ```sh
 python3 install.py --config server-config.example.json

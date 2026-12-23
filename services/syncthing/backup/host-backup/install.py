@@ -9,6 +9,40 @@ import shutil
 import subprocess
 
 
+def merge_policy(existing, defaults):
+    """Add newly supported coverage without discarding host-specific values."""
+    result = dict(defaults)
+    result.update(existing)
+    for key in ('paths', 'required_paths', 'exclude_paths', 'expected_units',
+                'conversation_directories', 'runtime_files'):
+        values = list(existing.get(key, []))
+        for value in defaults.get(key, []):
+            if value not in values:
+                values.append(value)
+        result[key] = values
+    if 'expected_containers' not in existing:
+        result['expected_containers'] = list(defaults.get('expected_containers', []))
+    result['include_unlisted_containers'] = existing.get('include_unlisted_containers', True)
+    postgres = dict(defaults.get('postgres', {}))
+    postgres.update(existing.get('postgres', {}))
+    result['postgres'] = postgres
+    redis = list(existing.get('redis', []))
+    for value in defaults.get('redis', []):
+        if value not in redis:
+            redis.append(value)
+    result['redis'] = redis
+    return result
+
+
+def write_policy(config, target, defaults):
+    existing = json.loads(Path(config).read_text(encoding='utf-8'))
+    policy = merge_policy(existing, json.loads(Path(defaults).read_text(encoding='utf-8')))
+    temporary = target.with_name(target.name + '.partial')
+    temporary.write_text(json.dumps(policy, indent=2) + '\n', encoding='utf-8')
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, target)
+
+
 def install(source, config, manage_cron=True):
     if os.geteuid() != 0:
         raise RuntimeError('Run the host backup installer as root')
@@ -21,8 +55,11 @@ def install(source, config, manage_cron=True):
             shutil.copyfile(source / name, destination)
         os.chmod(destination, 0o600 if name.endswith('.md') else 0o700)
     config_target = Path('/etc/sub2api-online-backup.json')
+    defaults = source / 'server-config.example.json'
     if config.resolve() != config_target:
         shutil.copyfile(config, config_target)
+    if config_target.exists() and defaults.exists():
+        write_policy(config_target, config_target, defaults)
     os.chmod(config_target, 0o600)
     installed_files = {}
     for path in target.iterdir():
