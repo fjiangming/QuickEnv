@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import subprocess
 import unittest
 from pathlib import Path
@@ -14,6 +15,16 @@ SPEC.loader.exec_module(MODULE)
 
 
 class InstallPolicyTests(unittest.TestCase):
+    def test_upgrade_adds_optional_monitor_files_without_requiring_an_agent(self):
+        defaults = json.loads((ROOT / 'server-config.example.json').read_text())
+        existing = {'paths': ['/custom/service'], 'expected_containers': ['custom']}
+        merged = MODULE.merge_policy(existing, defaults)
+        monitor = {'/root/system-monitor', '/var/lib/system-monitor/agent', '/usr/local/bin/system-monitor'}
+        self.assertTrue(monitor.issubset(merged['paths']))
+        self.assertTrue(monitor.isdisjoint(merged['required_paths']))
+        self.assertEqual(merged['expected_containers'], ['custom'])
+        self.assertEqual(MODULE.merge_policy(merged, defaults), merged)
+
     def test_merge_preserves_host_values_and_adds_new_coverage(self):
         existing = {
             'backup_root': '/custom/backups',

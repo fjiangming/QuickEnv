@@ -33,6 +33,12 @@ captures any newly added container instead of silently omitting it. Re-running
 the installer merges newly added coverage paths into an existing policy without
 discarding host-specific roots or container names.
 
+The optional system monitor's deployment directory, host agent state and
+executable are covered separately from its Docker data volume. Review these
+paths on hosts with a custom install. Agent state includes its identity key:
+restore it only when replacing the same monitored host, never to enroll a
+second live host with a duplicate identity.
+
 ```sh
 python3 install.py --config server-config.example.json
 python3 /usr/local/libexec/sub2api-online-backup/vps_backup.py plan

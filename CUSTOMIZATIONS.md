@@ -14,6 +14,9 @@ so artwork rotation cannot invalidate the file list during database exports.
 Keep its entire SQLite database (including detection history), key and model
 files. Other services' `artifacts/` directories are not excluded by name.
 
+Add the system monitor Compose directory, native agent directory and executable
+to the optional host inventory. Docker volume discovery alone cannot cover them.
+
 ## 2026-12-23: Canonical full backup in QuickEnv
 
 The backup executor is now vendored under

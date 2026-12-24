@@ -22,6 +22,7 @@
   "paths": [
     "/root/sub2api-deploy", "/root/sub2api-extra", "/root/new-api", "/root/cpa", "/root/eshop",
     "/root/syncthing", "/opt/sync-tool", "/usr/local/x-ui", "/etc/x-ui",
+    "/root/system-monitor", "/var/lib/system-monitor/agent", "/usr/local/bin/system-monitor",
     "/etc/3x-sub", "/etc/ssl", "/etc/nginx", "/etc/systemd/system",
     "/etc/cron.d", "/etc/cron.daily", "/etc/cron.hourly", "/etc/cron.weekly", "/etc/cron.monthly",
     "/usr/local/libexec/sub2api-online-backup", "/etc/sub2api-online-backup.json",
