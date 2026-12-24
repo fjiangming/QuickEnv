@@ -12,15 +12,17 @@ The executor discovers every Docker container and named volume. The reviewed
 container list is still checked for accidental omissions, while
 `include_unlisted_containers=true` captures newly added containers as well. It
 exports every PostgreSQL database and Redis RDB, copies SQLite databases with a
-consistent online snapshot, preserves all non-database volume data, host
+consistent online snapshot, preserves non-database volume data, host
 configurations (including Nginx, certificates, x-ui, 3x-sub, eshop and cron),
-container filesystem changes, and immutable image archives. The backup manifest
+selected runtime files, and immutable image archives. The backup manifest
 records any database raw-volume exclusions and the logical/RDB replacement used
-for them. Service logs and maintenance-backup directories are retained; only
-conversation bodies, SQLite WAL/SHM sidecars, temporary files and the backup
-destination itself are excluded.
+for them. Service logs and maintenance-backup directories are retained.
+Exclusions include conversation bodies, SQLite WAL/SHM sidecars, temporary
+files, the backup destination and the degradation detector's generated
+`artifacts/` files. Its full SQLite snapshot includes configuration and
+detection history; it does not restore the files behind old artwork links.
 
-The installed schedule is 03:00 Asia/Shanghai. Archives are
+The only schedule is the systemd timer at 03:00 Asia/Shanghai. Archives are
 `vps-online-*.tar.zst`, with sidecar checksums, reports and shared `images/`
 artifacts. Use the vendored `verify_backup.py` to validate an archive before
 recovery. The legacy `.tar.gz` restoration instructions below apply only to old
@@ -40,7 +42,7 @@ backups.
 | 3x-ui | 54321 / 443 | systemd | 代理面板 + Hysteria2 |
 | sub2api | 9000 | Docker (3容器) | 订阅转换服务 |
 | cli-proxy-api | 8317 | Docker (host模式) | CLI 代理 API |
-| Syncthing + 备份 | 8384 | Docker + cron | 文件同步 + 定时全量备份 |
+| Syncthing + 备份 | 8384 | Docker + systemd timer | 文件同步 + 定时全量备份 |
 
 ### 可选服务（需手动添加到 Profile）
 
@@ -132,9 +134,9 @@ EOF
 bash quickenv.sh deploy backup-only
 ```
 
-部署完成后，备份脚本会按 `config.env` 中的 `BACKUP_CRON_SCHEDULE`（默认每天 03:00）自动执行，备份数据通过 Syncthing 同步到本地电脑。
+由 `sub2api-online-backup.timer` 每天北京时间 03:00 触发备份，不随机延迟、不开机补跑。安装器会移除旧的 QuickEnv 备份 cron 项；迁移时不要再单独恢复该 cron 项。部署和验收不会触发整机备份。
 
-> **注意**：备份脚本会自动检测各服务容器是否运行。未运行的服务（如未部署的 eshop）会被跳过，不影响其他服务的备份。
+> **注意**：请先按实际环境核对 `/etc/sub2api-online-backup.json`。必需服务缺失或异常时不会发布成功备份。
 
 ## 项目结构
 
@@ -211,15 +213,15 @@ SERVICES=(
 )
 ```
 
-如果新服务有数据需要备份，还需在 `services/syncthing/backup/backup-all.sh` 中添加对应的备份逻辑。
+新服务如需特殊备份策略，请在 `services/syncthing/backup/host-backup/` 维护，避免另加定时任务。
 
 ## 备份与恢复架构
 
 ```
-每天 03:00 (cron)
+每天 03:00 (Asia/Shanghai, systemd timer)
         │
         ▼
-  backup-all.sh ──→ ~/syncthing/backups/*.tar.gz
+  vps_backup.py ──→ ~/syncthing/backups/*.tar.zst + images/
         │                    │
         │               Syncthing P2P
         │                    │
@@ -258,4 +260,4 @@ SERVICES=(
 - **3x-ui 安装**：自动应答模式安装（IP自签证书 + 端口 54321），安装时的随机账号密码为临时值，restore 时会被 x-ui.db 覆盖
 - **Syncthing 配对**：部署后需手动在 Web UI 中配对 Windows 设备
 - **eshop 首次��署**：`service_install` 会自动生成安全密钥替换 config.yml 模板中的默认值。默认管理员账号 `admin`，密码 `fjm18762378220`。默认访问域名 `eshop.fjmooo.cn`，且默认不开启 HTTPS。
-- **备份容错**：备份脚本逐项检测服务容器是否运行，未运行的服务自动跳过，不影响其他服务备份
+- **备份检查**：必需服务的健康检查和文件校验失败时不发布成功备份，保留已有恢复点

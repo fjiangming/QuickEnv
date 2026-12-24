@@ -1,5 +1,5 @@
 [Unit]
-Description=Online business backup without conversation bodies
+Description=Online business backup without conversation bodies or detector artwork files
 Requires=docker.service
 After=docker.service network-online.target
 

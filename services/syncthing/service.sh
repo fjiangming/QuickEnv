@@ -1,7 +1,7 @@
 #!/bin/bash
 # =============================================================================
 # Syncthing + 备份 服务模块
-# 运行方式: Docker (Syncthing) + cron (备份)
+# 运行方式: Docker (Syncthing) + systemd timer (备份)
 # 端口: 8384 (Web UI), 22000 (同步), 21027 (发现)
 # 部署目录: ~/syncthing/
 # 备份脚本: ~/syncthing/scripts/backup-all.sh
@@ -100,7 +100,7 @@ EOF
         quickenv_revision=$(git -C "$quickenv_root" rev-parse HEAD 2>/dev/null || true)
     fi
     QUICKENV_GIT_COMMIT="$quickenv_revision" python3 "${backup_source}/install.py" --config "$backup_config" || return 1
-    log_success "Single online backup executor installed; conversation bodies are excluded."
+    log_success "已安装每日备份定时器；不备份会话正文或降智检测作品目录，保留检测数据库。"
 
     log_success "Syncthing + 备份服务部署完成"
 }
@@ -132,13 +132,11 @@ service_status() {
         ok=false
     fi
 
-    # cron 状态
-    if crontab -l 2>/dev/null | grep -qF "backup-all.sh"; then
-        local schedule
-        schedule=$(crontab -l 2>/dev/null | grep "backup-all.sh" | awk '{print $1,$2,$3,$4,$5}')
-        log_success "cron 定时任务: 已配置 ($schedule)"
+    local timer=sub2api-online-backup.timer
+    if systemctl is-enabled --quiet "$timer" && systemctl is-active --quiet "$timer"; then
+        log_success "备份定时器: 已启用，下次运行 $(systemctl show "$timer" -p NextElapseUSecRealtime --value)"
     else
-        log_error "cron 定时任务: 未配置"
+        log_error "备份定时器: 未启用或未运行"
         ok=false
     fi
 
@@ -153,20 +151,10 @@ service_verify() {
         log_warn "Syncthing 端口 $PORT_SYNCTHING_UI 未响应"
     fi
 
-    # 执行一次备份测试
-    log_info "执行一次备份测试..."
-    if "${BACKUP_SCRIPTS}/backup-all.sh"; then
-        log_success "备份测试成功"
-
-        # 检查输出
-        local latest
-        latest=$(ls -t "${BACKUP_ROOT}"/vps-online-*.tar.zst 2>/dev/null | head -1)
-        if [ -n "$latest" ]; then
-            local size
-            size=$(du -sh "$latest" | cut -f1)
-            log_success "最新备份: $(basename "$latest") ($size)"
-        fi
-    else
-        log_warn "备份测试失败，请检查脚本"
-    fi
+    # Reinstalling or checking a server must not start another full backup.
+    local executor=/usr/local/libexec/sub2api-online-backup/vps_backup.py
+    service_status || return 1
+    python3 "$executor" plan || return 1
+    python3 "$executor" health || return 1
+    log_success "备份计划及服务健康检查通过，未额外触发备份。"
 }

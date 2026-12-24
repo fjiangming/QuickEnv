@@ -167,18 +167,19 @@ def verify(archive, config, restore=False):
         metadata = json.loads((payload / 'manifest.private.json').read_text())
         if metadata.get('schema') not in (2, 3) or metadata.get('conversation_records_included') is not False:
             raise BackupError('Expected a schema-2/3 backup without conversation bodies')
-        actual_files = {str(p.relative_to(payload)) for p in payload.rglob('*') if p.is_file() and not p.is_symlink()}
+        actual_files = {str(p.relative_to(payload)) for p in payload.rglob('*') if not p.is_symlink() and p.is_file()}
+        actual_links = {str(p.relative_to(payload)): os.readlink(p) for p in payload.rglob('*') if p.is_symlink()}
         expected_files = set(metadata['sha256']) | {'manifest.private.json'}
         if actual_files != expected_files:
             raise BackupError('Archive inventory differs from its manifest')
-        verify_payload_paths(actual_files | set(metadata.get('symlinks', {})))
+        if actual_links != metadata.get('symlinks', {}):
+            raise BackupError('Payload symlink mismatch')
+        verify_payload_paths(actual_files | set(actual_links),
+                             metadata.get('excluded_detector_artifacts', ()))
         for relative, checksum in metadata['sha256'].items():
             if digest(payload / relative) != checksum:
                 raise BackupError('Payload checksum mismatch')
         log('payload_hashes_verified', files=len(metadata['sha256']))
-        for relative, link in metadata.get('symlinks', {}).items():
-            if not (payload / relative).is_symlink() or os.readlink(payload / relative) != link:
-                raise BackupError('Payload symlink mismatch')
         sqlite_count = 0
         for relative in metadata['sha256']:
             path = payload / relative

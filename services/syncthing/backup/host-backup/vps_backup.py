@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Online host backup. Conversation bodies are never copied or snapshotted."""
+"""Online host backup without conversation bodies or generated detector artwork."""
 import argparse
 import contextlib
 import datetime
@@ -17,6 +17,9 @@ import tempfile
 import time
 import urllib.request
 
+from backup_schedule import root_crontab
+import detector_backup
+
 try:
     import pysqlite3 as sqlite3
 except ImportError:
@@ -24,10 +27,7 @@ except ImportError:
 
 GIB = 1024 ** 3
 POLICY_TABLES = ('cl_policies', 'cl_push_policies')
-# Only volatile SQLite sidecars, temporary files, and conversation bodies are
-# excluded.  Service logs and maintenance-backup directories are real service
-# data and must remain in the full host backup.  The configured backup root is
-# excluded separately to prevent recursive self-copying.
+# Detector exclusions are scoped to its own mounts, not other services' artifacts.
 DENIED_DIRS = {'conversation-logs', '__pycache__', 'sqlite-tmp', '.cache',
                '.stversions', 'index-v0.14.0.db'}
 DENIED_FILES = ('*-wal', '*-shm', '*.partial')
@@ -159,8 +159,10 @@ def discovered_database_policy(objects, config):
     return postgres, redis
 
 
-def excluded(path, config):
+def excluded(path, config, detector=None):
     path = Path(path)
+    if detector is not None and detector.exclude(path):
+        return True
     if any(part in DENIED_DIRS for part in path.parts):
         return True
     if any(fnmatch.fnmatch(path.name, pattern) for pattern in DENIED_FILES):
@@ -172,22 +174,23 @@ def excluded(path, config):
     return False
 
 
-def inventory(roots, config):
+def inventory(roots, config, detector=None):
+    detector = detector or detector_backup.DetectorPaths()
     files, total = [], 0
     for root in roots:
         root = Path(root)
-        if excluded(root, config) or not root.exists():
+        if excluded(root, config, detector) or not root.exists():
             continue
         candidates = []
         if root.is_file() or root.is_symlink():
             candidates = [root]
         else:
             for parent, directories, names in os.walk(root, followlinks=False):
-                directories[:] = [d for d in directories if not excluded(Path(parent) / d, config)]
+                directories[:] = [d for d in directories if not excluded(Path(parent) / d, config, detector)]
                 candidates.extend(Path(parent) / n for n in names)
                 candidates.extend(Path(parent) / d for d in directories if (Path(parent) / d).is_symlink())
         for path in candidates:
-            if excluded(path, config):
+            if excluded(path, config, detector):
                 continue
             if path.is_symlink() or path.is_file():
                 files.append(path)
@@ -462,12 +465,14 @@ def save_images(objects, root, work, guard):
     return artifacts
 
 
-def verify_payload_paths(paths):
-    for path in paths:
-        parts = Path(path).parts
-        if 'conversation-logs' in parts:
+def verify_payload_paths(paths, artifact_roots=()):
+    roots = [Path(p) for p in artifact_roots]
+    for path in map(Path, paths):
+        if any(path.is_relative_to(root) for root in roots):
+            raise BackupError('Detector artwork must not be present in the backup payload')
+        if 'conversation-logs' in path.parts:
             raise BackupError('Conversation bodies must not be present in the backup payload')
-        if any(fnmatch.fnmatch(Path(path).name, pattern) for pattern in DENIED_FILES):
+        if any(fnmatch.fnmatch(path.name, pattern) for pattern in DENIED_FILES):
             raise BackupError('Forbidden file found in backup payload')
 
 
@@ -515,26 +520,11 @@ def lock(config):
         yield
 
 
-def run(config):
-    if sqlite3.sqlite_version_info < (3, 37, 0):
-        raise BackupError('SQLite >= 3.37 is required for business databases')
-    root, work_root = Path(config['backup_root']), Path(config['work_root'])
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    work_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    guard = SpaceGuard(work_root, int(config.get('reserve_gib', 10) * GIB))
-    initial = health(config)
-    if not initial['healthy']:
-        raise BackupError('Required services are not healthy before backup')
-    discovered = inspect_containers()
-    objects = select_containers(discovered, config)
-    by_name = {name_of(o): o for o in objects}
-    postgres_policy, redis_policy = discovered_database_policy(objects, config)
-    for required in config.get('required_paths', []):
-        if not Path(required).exists():
-            raise BackupError('A required deployment path is missing')
+def source_inventory(config, objects, volumes, databases):
+    detector = detector_backup.DetectorPaths(objects, volumes)
+    if any(detector.overlaps_runtime(entry) for entry in config.get('runtime_files', [])):
+        raise BackupError('Runtime file policy overlaps detector artwork')
     roots = list(config['paths'])
-    databases = set(postgres_policy) | set(redis_policy)
-    volumes = inspect_volumes()
     database_sources = {
         mount['Source']
         for obj in objects
@@ -551,8 +541,31 @@ def run(config):
     # explicit exclusion in the manifest instead of being silently omitted.
     roots.extend(v['Mountpoint'] for v in volumes if v.get('Mountpoint') not in database_sources)
     roots = sorted({p for p in roots if not any(Path(q) in Path(p).parents for q in roots if q != p)})
-    files, size = inventory(roots, config)
-    verify_payload_paths([str(p).lstrip('/') for p in files])
+    files, size = inventory(roots, config, detector)
+    verify_payload_paths(files, detector.artifacts)
+    return roots, database_sources, files, size, detector
+
+
+def run(config):
+    if sqlite3.sqlite_version_info < (3, 37, 0):
+        raise BackupError('SQLite >= 3.37 is required for business databases')
+    root, work_root = Path(config['backup_root']), Path(config['work_root'])
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    work_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    guard = SpaceGuard(work_root, int(config.get('reserve_gib', 10) * GIB))
+    initial = health(config)
+    if not initial['healthy']:
+        raise BackupError('Required services are not healthy before backup')
+    objects = select_containers(inspect_containers(), config)
+    by_name = {name_of(o): o for o in objects}
+    postgres_policy, redis_policy = discovered_database_policy(objects, config)
+    for required in config.get('required_paths', []):
+        if not Path(required).exists():
+            raise BackupError('A required deployment path is missing')
+    databases = set(postgres_policy) | set(redis_policy)
+    volumes = inspect_volumes()
+    roots, database_sources, files, size, detector = source_inventory(config, objects, volumes, databases)
+    artifact_roots = sorted('files/' + str(p).lstrip('/') for p in detector.artifacts)
     image_sizes = sum(json.loads(command(['docker', 'image', 'inspect', i]))[0]['Size'] for i in {o['Image'] for o in objects})
     # The payload is staged once and then streamed through zstd.  The previous
     # estimate charged a second full copy of every source byte as if the final
@@ -574,6 +587,7 @@ def run(config):
         executor_manifest = Path(__file__).with_name('installation-manifest.json')
         metadata = {'schema': 3, 'timestamp': stamp, 'started_at': now(),
                     'consistency': 'per-database-online-snapshots',
+                    'excluded_detector_artifacts': artifact_roots,
                     'conversation_records_included': False, 'containers': objects,
                     'container_names': sorted(name_of(o) for o in objects),
                     'postgres': {}, 'sqlite': [], 'excluded_directories': sorted(DENIED_DIRS),
@@ -612,6 +626,7 @@ def run(config):
         for source in files:
             guard.check()
             if not source.exists() and not source.is_symlink():
+                log('missing_backup_source', path=str(source))
                 raise BackupError('A selected backup source disappeared')
             relative = 'files/' + str(source).lstrip('/')
             kind = copy_file(source, stage / relative, guard)
@@ -624,7 +639,7 @@ def run(config):
             destination.parent.mkdir(parents=True, exist_ok=True)
             command(['docker', 'cp', '-L', entry['container'] + ':' + entry['path'], str(destination)])
         metadata['image_artifacts'] = save_images(objects, root, work, guard)
-        (stage / 'root.crontab').write_text(command(['crontab', '-l']))
+        (stage / 'root.crontab').write_bytes(root_crontab())
         hashes = {}
         links = {}
         for path in stage.rglob('*'):
@@ -633,7 +648,7 @@ def run(config):
                 links[relative] = os.readlink(path)
             elif path.is_file():
                 hashes[relative] = digest(path)
-        verify_payload_paths(list(hashes) + list(links))
+        verify_payload_paths(list(hashes) + list(links), artifact_roots)
         metadata.update({'sha256': hashes, 'symlinks': links, 'finished_at': now()})
         write_json(stage / 'manifest.private.json', metadata)
         archive_name = 'vps-online-' + stamp + '.tar.zst'
@@ -655,6 +670,7 @@ def run(config):
         report = {'schema': 2, 'archive': archive_name, 'sha256': checksum, 'bytes': (root / archive_name).stat().st_size,
                   'source_bytes': size, 'hashed_files': len(hashes), 'sqlite_backups': len(metadata['sqlite']),
                   'completed': True, 'services_healthy': True, 'conversation_records_included': False,
+                  'detector_artwork_files_included': False,
                   'image_artifacts': metadata['image_artifacts'], 'started_at': metadata['started_at'], 'finished_at': now()}
         write_json(root / (archive_name + '.report.json'), report)
         prune(root, config.get('keep', 7), int(config.get('max_backup_gib', 40) * GIB))
@@ -693,19 +709,11 @@ def main():
         return finalize(config)
     if args.action == 'plan':
         objects = select_containers(inspect_containers(), config)
-        roots = list(config['paths'])
         postgres_policy, redis_policy = discovered_database_policy(objects, config)
         databases = set(postgres_policy) | set(redis_policy)
-        roots.extend(m['Source'] for obj in objects if name_of(obj) not in databases
-                     for m in obj['Mounts'] if m['Type'] in ('bind', 'volume'))
-        database_sources = {m['Source'] for obj in objects if name_of(obj) in databases
-                            for m in obj.get('Mounts', []) if m.get('Type') == 'volume'}
-        roots.extend(v['Mountpoint'] for v in inspect_volumes()
-                     if v.get('Mountpoint') not in database_sources)
-        roots = sorted({p for p in roots if not any(Path(q) in Path(p).parents for q in roots if q != p)})
-        files, size = inventory(roots, config)
-        verify_payload_paths([str(p).lstrip('/') for p in files])
+        _, _, files, size, detector = source_inventory(config, objects, inspect_volumes(), databases)
         log('backup_plan', files=len(files), source_bytes=size, conversation_records_included=False,
+            excluded_detector_artifact_roots=len(detector.artifacts),
             conversation_policy_tables=list(POLICY_TABLES), excluded_directories=sorted(DENIED_DIRS))
         return 0
     def interrupted(signum, frame):

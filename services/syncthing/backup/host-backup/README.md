@@ -15,8 +15,13 @@ the application initializes its event tables and fresh push cursor on startup.
 The backup destination, conversation bodies, SQLite WAL/SHM sidecars, temporary
 files and live PostgreSQL/Redis data directories are excluded before opening
 files; PostgreSQL and Redis are represented by consistent logical/RDB exports.
-Service logs, maintenance-backup directories and other non-database volume data
-are retained. A second payload check refuses to publish forbidden paths. Financial
+The degradation detector's generated `artifacts/` subtree is skipped **before**
+enumeration so rotation during a backup does not invalidate its file list.
+The detector's SQLite database is snapshotted intact, including configuration,
+detection history and inline results. Its credential key and model files remain
+in the backup. After recovery, old artwork links may point at missing files.
+Unrelated services' `artifacts/` trees, logs and maintenance backups are retained.
+A second payload check refuses to publish forbidden paths. Financial
 databases, native PostgreSQL exports, Redis RDBs, application configuration,
 keys, certificates and the actual Sub2API executable remain recoverable.
 
@@ -32,13 +37,20 @@ discarding host-specific roots or container names.
 python3 install.py --config server-config.example.json
 python3 /usr/local/libexec/sub2api-online-backup/vps_backup.py plan
 python3 /usr/local/libexec/sub2api-online-backup/vps_backup.py health
-systemctl start sub2api-online-backup.service
+systemctl list-timers --all sub2api-online-backup.timer
 journalctl -u sub2api-online-backup.service
 ```
 
-The installer replaces only the existing backup cron entry with 03:00
-Asia/Shanghai and a wrapper starting the oneshot service. No second timer is
-installed. `ExecStopPost` checks services and cleans abandoned staging even if
+The installer enables only `sub2api-online-backup.timer` (03:00 Asia/Shanghai,
+no jitter or missed-run catch-up), then removes obsolete standalone QuickEnv
+backup jobs from the root crontab without disturbing unrelated jobs. Reinstall
+after restoring an old host; never re-add the old backup cron line. Hosts
+without cron or a root crontab are supported. The legacy `--no-cron` option
+is accepted but no longer needed. Deployment and QuickEnv verification do not
+start a full backup. Only run `systemctl start sub2api-online-backup.service`
+when an extra manual backup is intended.
+
+`ExecStopPost` checks services and cleans abandoned staging even if
 the main process was killed. It can start an unexpectedly stopped required
 service; it never restarts a running/unhealthy database or application. Declare
 intentional maintenance in `/run/sub2api-backup-maintenance.json` as a JSON array
@@ -102,8 +114,9 @@ Only containers with the generated `vps-online-verify-` prefix are removed.
 
 7. Start databases and applications with the original environment, ownership,
    keys and mounts. Reconcile operator jobs against the native financial state;
-   do not directly modify balances. Check health, configure the sole schedule
-   and verify off-host synchronization. Historical conversation bodies and
+   do not directly modify balances. Re-run the installer after restoring systemd
+   units and cron jobs. Check health, confirm the single timer and verify
+   off-host synchronization. Historical conversation bodies and
    their pending delivery jobs are intentionally unavailable from this backup.
 
 Do not run an old-server copy of business jobs concurrently with the recovered
@@ -113,5 +126,5 @@ recovery procedure; the new policy-only archive is a different format.
 ## Tests
 
 ```sh
-python3 -m unittest discover -s . -p 'test_backup.py' -v
+python3 -m unittest discover -s . -p 'test_*.py' -v
 ```

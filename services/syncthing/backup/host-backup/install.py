@@ -6,7 +6,8 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
+
+from backup_schedule import TIMER, enable_timer
 
 
 def merge_policy(existing, defaults):
@@ -43,12 +44,13 @@ def write_policy(config, target, defaults):
     os.replace(temporary, target)
 
 
-def install(source, config, manage_cron=True):
+def install(source, config):
     if os.geteuid() != 0:
         raise RuntimeError('Run the host backup installer as root')
     target = Path('/usr/local/libexec/sub2api-online-backup')
     target.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for name in ('vps_backup.py', 'verify_backup.py', 'install.py', 'sub2api-online-backup.service',
+    for name in ('vps_backup.py', 'verify_backup.py', 'install.py', 'backup_schedule.py',
+                 'detector_backup.py', 'sub2api-online-backup.service', TIMER,
                  'README.md', 'PRODUCTION-20261117.md'):
         destination = target / name
         if (source / name).resolve() != destination.resolve():
@@ -63,7 +65,7 @@ def install(source, config, manage_cron=True):
     os.chmod(config_target, 0o600)
     installed_files = {}
     for path in target.iterdir():
-        if path.is_file() and path.name.endswith(('.py', '.service')):
+        if path.is_file() and path.name.endswith(('.py', '.service', '.timer')):
             installed_files[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
     installed_files['policy.json'] = hashlib.sha256(config_target.read_bytes()).hexdigest()
     (target / 'installation-manifest.json').write_text(json.dumps({
@@ -72,8 +74,10 @@ def install(source, config, manage_cron=True):
         'quickenv_revision': os.environ.get('QUICKENV_GIT_COMMIT', ''),
     }, indent=2) + '\n')
     os.chmod(target / 'installation-manifest.json', 0o600)
-    shutil.copyfile(source / 'sub2api-online-backup.service', '/etc/systemd/system/sub2api-online-backup.service')
-    os.chmod('/etc/systemd/system/sub2api-online-backup.service', 0o644)
+    for name in ('sub2api-online-backup.service', TIMER):
+        unit = Path('/etc/systemd/system') / name
+        shutil.copyfile(target / name, unit)
+        os.chmod(unit, 0o644)
     wrapper = Path('/root/syncthing/scripts/backup-all.sh')
     wrapper.parent.mkdir(parents=True, exist_ok=True)
     wrapper.write_text('#!/bin/bash\nset -euo pipefail\nexec systemctl start sub2api-online-backup.service\n')
@@ -84,21 +88,12 @@ def install(source, config, manage_cron=True):
     verifier = Path('/usr/local/libexec/vps-backup-verify.py')
     verifier.write_text('#!/usr/bin/env python3\nimport os,sys\nos.execv("/usr/bin/python3", ["python3", "/usr/local/libexec/sub2api-online-backup/verify_backup.py", "--restore"] + sys.argv[1:])\n')
     os.chmod(verifier, 0o700)
-    if manage_cron:
-        result = subprocess.run(['crontab', '-l'], stdout=subprocess.PIPE, check=False)
-        lines = [line for line in result.stdout.decode().splitlines()
-                 if '/root/syncthing/scripts/backup-all.sh' not in line and '/usr/local/libexec/vps-full-backup.py' not in line]
-        # Leave other jobs in their existing timezone; scope the timezone to our last job.
-        if not lines or lines[-1] != 'CRON_TZ=Asia/Shanghai':
-            lines.append('CRON_TZ=Asia/Shanghai')
-        lines.append('0 3 * * * /root/syncthing/scripts/backup-all.sh >> /root/syncthing/backups/cron.log 2>&1')
-        subprocess.run(['crontab', '-'], input=('\n'.join(lines) + '\n').encode(), check=True)
-    subprocess.run(['systemctl', 'daemon-reload'], check=True)
+    enable_timer()
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', type=Path, required=True)
-    parser.add_argument('--no-cron', action='store_true')
+    parser.add_argument('--no-cron', action='store_true', help='Legacy option; scheduling now always uses systemd')
     args = parser.parse_args()
-    install(Path(__file__).resolve().parent, args.config, not args.no_cron)
+    install(Path(__file__).resolve().parent, args.config)

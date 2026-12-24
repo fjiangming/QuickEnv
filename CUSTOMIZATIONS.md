@@ -1,5 +1,19 @@
 # Customization ledger
 
+## 2026-12-24: One systemd backup schedule
+
+QuickEnv installs `sub2api-online-backup.timer` at 03:00 Asia/Shanghai with no
+random delay or catch-up. It removes the old standalone backup entries from
+root's crontab only after checking the timer is running and enabled. The legacy
+wrapper remains available for explicit manual runs. QuickEnv `verify` checks
+the inventory and service health without creating a backup. The schedule
+descriptions below and in the November production notes are historical.
+
+Skip the degradation detector's generated `artifacts/` tree before enumeration
+so artwork rotation cannot invalidate the file list during database exports.
+Keep its entire SQLite database (including detection history), key and model
+files. Other services' `artifacts/` directories are not excluded by name.
+
 ## 2026-12-23: Canonical full backup in QuickEnv
 
 The backup executor is now vendored under
@@ -7,8 +21,8 @@ The backup executor is now vendored under
 repository. The server no longer imports a sibling `sub2api-extra` checkout for
 backup code, so the GitHub commit and the deployed executor are the same source.
 
-- `backup-all.sh` remains the only cron entry point and starts the reviewed
-  systemd unit.
+- At the time of this change `backup-all.sh` started the reviewed systemd
+  unit from cron. This was superseded by the systemd timer above.
 - `vps_backup.py` discovers every container and named volume, retains legacy
   service paths, exports PostgreSQL/Redis, snapshots SQLite, preserves image
   archives and records coverage/exclusions in the manifest.

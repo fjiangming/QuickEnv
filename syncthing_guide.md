@@ -618,7 +618,7 @@ curl -s -H "X-API-Key: YOUR_API_KEY" http://127.0.0.1:8384/rest/db/status?folder
     ├── docker-compose.yml
     ├── config/
     ├── scripts/
-    │   └── backup-all.sh                # 自动备份脚本
+    │   └── backup-all.sh                # 仅供手动备份
     └── backups/                         # 备份输出目录（自动同步到本地）
 
 /etc/
@@ -633,100 +633,32 @@ curl -s -H "X-API-Key: YOUR_API_KEY" http://127.0.0.1:8384/rest/db/status?folder
         └── nginx.conf                   # 🔴 反代规则
 ```
 
-### 11.4 创建自动备份脚本
+### 11.4 安装备份服务
 
-在服务器上创建备份脚本：
-
-```bash
-mkdir -p ~/syncthing/scripts
-```
-
-备份脚本位于项目中的 `services/backup/backup-all.sh`，**请勿手动编辑服务器上的脚本**，所有改动应在项目中完成后通过部署更新。
-
-部署方式（二选一）：
-
-**方式 A：使用 QuickEnv 一键部署（推荐）**
+使用包含 Syncthing 的 QuickEnv Profile 部署。若已有 Syncthing 和备份配置，只更新执行器：
 
 ```bash
-cd ~/QuickEnv && bash quickenv.sh deploy
-# 部署过程会自动复制脚本到 ~/syncthing/scripts/ 并配置 cron
+cd ~/QuickEnv/services/syncthing/backup/host-backup
+QUICKENV_GIT_COMMIT=$(git rev-parse HEAD) python3 install.py --config /etc/sub2api-online-backup.json
 ```
 
-**方式 B：手动复制**
+新机请先参考 [在线备份安装与恢复](services/syncthing/backup/host-backup/README.md) 核对主机目录、容器、数据库和密钥。`backup-all.sh` 仅供手动触发，不要再写入 crontab。
+
+降智检测只跳过自动轮换的作品目录 `artifacts/`，完整保留 SQLite 中的配置和检测记录、凭据密钥及模型文件。恢复后旧记录对应的作品文件不再可用；其他服务的同名目录不受影响。
+
+### 11.5 唯一定时器
+
+`sub2api-online-backup.timer` 每天北京时间 03:00 启动同名 service，不随机延迟，错过时不补跑。安装器先确认 timer 已启用并运行，再移除旧版独立备份 cron 项，保留其他任务。
 
 ```bash
-# 从项目中复制脚本
-cp ~/QuickEnv/services/backup/backup-all.sh ~/syncthing/scripts/backup-all.sh
-chmod +x ~/syncthing/scripts/backup-all.sh
-
-# 注入 QuickEnv 路径（使脚本能读取 config.env 中的统一配置）
-sed -i '2i\QUICKENV_ROOT="$HOME/QuickEnv"' ~/syncthing/scripts/backup-all.sh
-```
-
-脚本会从 `config.env` 读取以下配置（不再硬编码）：
-
-| 变量 | 默认值 | 说明 |
-|------|--------|------|
-| `BACKUP_ROOT` | `~/syncthing/backups` | 备份输出目录 |
-| `DEPLOY_CPA` | `~/cpa` | CLIProxyAPI 部署目录 |
-| `DEPLOY_SUB2API` | `~/sub2api-deploy` | sub2api 部署目录 |
-| `BACKUP_RETENTION_DAYS` | `7` | 备份保留天数 |
-
-脚本备份的内容：
-
-| 服务 | 备份项 |
-|------|--------|
-| CLIProxyAPI | `config.yaml` + `auths/` + `docker-compose.yml` |
-| sub2api | PostgreSQL `pg_dump` + `.env` + `data/` + `docker-compose.yml` |
-| 3x-ui | `x-ui.db` (SQLite) + SSL 证书 |
-| Nginx | `nginx.conf` + `conf.d/` |
-
-> 完整脚本源码参见 [`services/backup/backup-all.sh`](services/backup/backup-all.sh)
-
-赋予执行权限：
-
-```bash
-chmod +x ~/syncthing/scripts/backup-all.sh
-```
-
-### 11.5 设置定时任务（cron）
-
-```bash
-crontab -e
-```
-
-添加以下行：
-
-```cron
-# 每天凌晨 3:00 执行全量备份
-0 3 * * * $HOME/syncthing/scripts/backup-all.sh >> $HOME/syncthing/backups/cron.log 2>&1
-
-# （可选）每12小时备份一次
-# 0 */12 * * * $HOME/syncthing/scripts/backup-all.sh >> $HOME/syncthing/backups/cron.log 2>&1
-```
-
-验证 cron 已生效：
-
-```bash
-crontab -l
+systemctl is-enabled sub2api-online-backup.timer
+systemctl list-timers --all sub2api-online-backup.timer
+journalctl -u sub2api-online-backup.service -n 20
 ```
 
 ### 11.6 备份清理管理
 
-#### 自动清理（已内置）
-
-备份脚本中已通过 `BACKUP_RETENTION_DAYS` 变量实现自动清理，默认保留最近 **7 天**的备份。修改该值即可调整保留天数：
-
-```bash
-# 编辑 QuickEnv 配置
-nano ~/QuickEnv/config.env
-
-# 修改这一行：
-BACKUP_RETENTION_DAYS=7    # 改为你需要的天数，如 14 保留两周、30 保留一个月
-
-# 然后重新部署备份脚本使其生效
-cd ~/QuickEnv && bash quickenv.sh deploy
-```
+`/etc/sub2api-online-backup.json` 中的 `keep` 和 `max_backup_gib` 默认分别为 7 份、40 GiB。`vps-online-*.tar.zst` 和 `images/` 是配套文件，请使用内置轮换。下列手动删除示例仅适用于旧的独立 `.tar.gz` 包。
 
 #### 手动删除指定时间段的备份
 
@@ -773,55 +705,21 @@ ls -lht ~/syncthing/backups/*.tar.gz
 
 > **提示**：删除服务器上的备份文件后，Syncthing 不会自动删除 Windows 端已同步的对应文件（因为 Windows 端设置为"仅接收"模式）。如需同步删除，需在 Windows 端手动清理 `D:\backups\server-backup\` 中的旧文件。
 
-### 11.7 部署步骤
+### 11.7 迁移注意事项
 
-> 以下步骤基于你的服务器当前状态：CLIProxyAPI 和 sub2api 已在运行，Syncthing 已部署。只需创建备份脚本并配置 cron。
-
-```bash
-# 1. 创建备份脚本目录
-mkdir -p ~/syncthing/scripts
-
-# 2. 创建备份脚本（内容见 11.4 节）
-nano ~/syncthing/scripts/backup-all.sh
-chmod +x ~/syncthing/scripts/backup-all.sh
-
-# 3. 手动执行一次备份测试
-~/syncthing/scripts/backup-all.sh
-
-# 4. 检查备份产物
-ls -la ~/syncthing/backups/
-
-# 5. 确认 Syncthing 已配置好 ~/syncthing/backups 的同步（参照第4、5章）
-# 访问 http://186.241.91.116:8384，确认 backups 文件夹为"仅发送"
-
-# 6. 配置 cron 定时任务（参照 11.5 节）
-crontab -e
-```
+恢复配置后重新执行 11.4，确认仅由新机的 systemd timer 定时备份。不要把旧机备份 cron 项复制回去；重新配对 Syncthing 并核对共享目录。
 
 ### 11.8 验证自动化流程
 
+以下检查不生成备份：
+
 ```bash
-# 1. 手动触发备份
-~/syncthing/scripts/backup-all.sh
-
-# 2. 检查备份日志
-cat ~/syncthing/backups/backup.log
-
-# 3. 检查备份文件
-ls -lh ~/syncthing/backups/*.tar.gz
-
-# 4. 验证 SQL 备份完整性
-mkdir /tmp/verify && cd /tmp/verify
-tar -xzf ~/syncthing/backups/最新备份文件.tar.gz
-head -50 */sub2api/sub2api-database.sql    # 应看到 CREATE TABLE 等语句
-ls */cpa/auths/                            # 应看到所有认证文件
-
-# 5. 检查 Syncthing 同步状态
-docker logs syncthing --tail 20
-
-# 6. 检查 Windows 端
-# 打开 D:\backups\server-backup\，确认 .tar.gz 文件已出现
+python3 /usr/local/libexec/sub2api-online-backup/vps_backup.py plan
+python3 /usr/local/libexec/sub2api-online-backup/vps_backup.py health
+systemctl list-timers --all sub2api-online-backup.timer
 ```
+
+定时任务完成后核对 `.report.json`、`.sha256`、共享镜像和同步状态。新版备份应按 [在线备份恢复步骤](services/syncthing/backup/host-backup/README.md#disaster-recovery) 恢复，以下 11.9 的解包示例仅适用于旧格式。
 
 ### 11.9 从备份恢复（灾难恢复）
 
@@ -939,12 +837,8 @@ services:
 EOF
 cd ~/syncthing && docker compose up -d
 
-# 创建备份脚本（内容见 11.4 节，或从本地电脑上传）
-# nano ~/syncthing/scripts/backup-all.sh
-chmod +x ~/syncthing/scripts/backup-all.sh
-
-# 恢复 cron 定时任务
-(crontab -l 2>/dev/null; echo "0 3 * * * \$HOME/syncthing/scripts/backup-all.sh >> \$HOME/syncthing/backups/cron.log 2>&1") | crontab -
+# 按 11.4 重新安装。不要恢复旧版备份 cron 项。
+systemctl list-timers --all sub2api-online-backup.timer
 
 # 重新配对 Windows 设备（参照第 4、5 章）
 # 访问 http://新服务器IP:8384
@@ -971,24 +865,23 @@ curl -s http://127.0.0.1:8384         # Syncthing
 ### 11.10 完整自动化流程图
 
 ```
-                     每天凌晨 3:00（cron 触发）
+                     每天北京时间 03:00（systemd timer）
                               │
                               ▼
               ┌───────────────────────────────┐
-              │     backup-all.sh 执行        │
+              │     vps_backup.py 执行        │
               │                               │
-              │  1. cp ~/cpa/ 配置+认证凭据    │
-              │  2. pg_dump sub2api 数据库     │
-              │     + cp .env 和 data/        │
-              │  3. cp 3x-ui 数据库+SSL证书   │
-              │  4. cp Nginx 配置文件          │
-              │  5. tar.gz 打包压缩            │
-              │  6. 清理超过7天的旧备份          │
+              │  1. 健康检查与清单核对        │
+              │  2. PostgreSQL、Redis 导出    │
+              │  3. SQLite 快照与配置备份     │
+              │  4. 保存容器镜像与运行文件    │
+              │  5. tar.zst 压缩与校验        │
+              │  6. 按数量和空间预算轮换      │
               └───────────────┬───────────────┘
                               │
                               ▼
                     ~/syncthing/backups/
-                    20260510_030000.tar.gz
+                vps-online-*.tar.zst + images/
                               │
                               │  Syncthing 自动检测变化
                               │  P2P 加密传输
@@ -996,7 +889,7 @@ curl -s http://127.0.0.1:8384         # Syncthing
               ┌───────────────────────────────┐
               │     Windows 本地电脑            │
               │     D:\backups\server-backup\  │
-              │     20260510_030000.tar.gz     │
+              │  vps-online-*.tar.zst + images/ │
               │                               │
               │     ✅ 安全备份完成              │
               └───────────────────────────────┘
